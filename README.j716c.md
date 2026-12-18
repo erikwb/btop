@@ -34,9 +34,11 @@ The panel appears only when the driver exposes valid counters at startup.
 
 With a compatible Aurora driver, the CPU box shows a **DRAM BW** row below
 the GPU and ANE rows: a meter and the estimated system-wide read + write rate
-in decimal GB/s. Wider layouts show **R** and **W** separately. The hardware
-reports no ceiling, so the meter is full at the highest rate seen since btop
-started, and never below 50 GB/s. With the CPU box hidden, the bottom of the
+in decimal GB/s. Wider layouts show **R** and **W** separately. The meter is
+full at the unified memory bandwidth Apple publishes for the chip, from a
+table in btop, since the hardware reports no ceiling. On a Mac that is not in
+the table, it is full at the highest rate seen since btop started, and never
+below 50 GB/s. With the CPU box hidden, the bottom of the
 memory box shows the rate instead. The estimate includes CPU, GPU and other
 memory traffic. The driver samples one striped DRAM channel on M1 and M4 or one
 memory controller plane on M5 Max. It scales the count by the number of

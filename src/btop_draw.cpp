@@ -1046,7 +1046,7 @@ namespace Cpu {
 			out += Mv::to(b_y + b_height - 2, b_x + 1) + Theme::c("main_fg") + Fx::b + string{AppleBandwidth::row_label} + Fx::ub;
 			if (cpu.dram_bw_gbs) {
 				const auto& gbs = *cpu.dram_bw_gbs;
-				const int percent = dram_bw_scale.percent(gbs[0] + gbs[1]);
+				const int percent = dram_bw_scale.percent(gbs[0] + gbs[1], Mem::bandwidth_rated_gbs);
 				const string text = AppleBandwidth::row_text(gbs, dram_bw_row, room);
 				if (dram_bw_row.meter) {
 					//? The total takes the meter's colour, like the GPU load

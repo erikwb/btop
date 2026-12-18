@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <fstream>
+#include <string_view>
 
 int main() {
 	using namespace AuroraDrm;
@@ -111,8 +112,39 @@ int main() {
 	row = AppleBandwidth::row_layout(15);
 	assert(!row.meter && AppleBandwidth::row_text(rates_gbs, row, 15) == "    543G");
 
-	// The meter is full at the highest rate seen, and idle traffic stays low.
+	// Without a rating the meter is full at the highest rate seen, and idle
+	// traffic stays low.
 	AppleBandwidth::Scale scale;
 	assert(scale.percent(1.) == 2 && scale.percent(25.) == 50);
 	assert(scale.percent(500.) == 100 && scale.percent(125.) == 25 && scale.percent(0.) == 0);
+
+	// A rating fixes the full scale. Estimates above it clamp and do not
+	// change the scale used without a rating.
+	assert(scale.percent(153.5, 614.) == 25 && scale.percent(700., 614.) == 100);
+	assert(scale.percent(0., 614.) == 0 && scale.percent(250.) == 50);
+
+	// Ratings go by chip, by board where chips share a name, and by installed
+	// memory where Apple rates the smallest configuration lower. The kernel
+	// reports a little less memory than is installed.
+	using namespace std::string_view_literals;
+	const uint64_t gib = 1ull << 30;
+	const auto rated = AppleBandwidth::rated_gbs;
+	assert(rated("apple,j313\0apple,t8103\0apple,arm-platform\0"sv, 15 * gib) == 68.);
+	assert(rated("apple,j713\0apple,t8132\0apple,arm-platform\0"sv, 23 * gib) == 120.);
+	assert(rated("apple,j716c\0apple,t6050\0apple,arm-platform\0"sv, 125 * gib) == 614.);
+	assert(rated("apple,j716c\0apple,t6050\0apple,arm-platform\0"sv, 35 * gib) == 460.);
+	assert(rated("apple,j716s\0apple,t6050\0apple,arm-platform\0"sv, 47 * gib) == 307.);
+	assert(rated("apple,j714s\0apple,t6050\0apple,arm-platform\0"sv, 23 * gib) == 307.);
+	assert(rated("apple,j775d\0apple,t6050\0apple,arm-platform\0"sv, 250 * gib) == 1200.);
+	assert(rated("apple,j616c\0apple,t6041\0apple,arm-platform\0"sv, 35 * gib) == 410.);
+	assert(rated("apple,j616c\0apple,t6041\0apple,arm-platform\0"sv, 47 * gib) == 546.);
+	assert(rated("apple,j804\0apple,t8152\0apple,arm-platform\0"sv, 15 * gib) == 153.);
+	assert(rated("apple,j804\0apple,t8152\0apple,arm-platform\0"sv, 23 * gib) == 170.);
+	assert(rated("apple,j514m\0apple,t6034\0apple,arm-platform\0"sv, 94 * gib) == 300.);
+	assert(rated("apple,j516c\0apple,t6031\0apple,arm-platform\0"sv, 47 * gib) == 400.);
+	assert(rated("apple,t8103"sv, 15 * gib) == 68.);
+	// Unknown boards and chips, and names that only share a prefix, have none.
+	assert(!rated("apple,j999c\0apple,t6050\0apple,arm-platform\0"sv, 125 * gib));
+	assert(!rated("apple,j999\0apple,t81320\0apple,arm-platform\0"sv, 23 * gib));
+	assert(!rated("apple,j999\0apple,t810\0"sv, 23 * gib) && !rated(""sv, 0));
 }

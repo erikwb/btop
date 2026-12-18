@@ -443,9 +443,11 @@ namespace Shared {
 		}
 
 		//? DRAM traffic on Apple unified memory, shown in the CPU or the memory box
-		if (readfile("/proc/device-tree/compatible", "").starts_with("apple,")) {
+		if (const string compatible = readfile("/proc/device-tree/compatible", ""); compatible.starts_with("apple,")) {
 			AppleBandwidth::traffic = AppleBandwidth::find_traffic("/sys/class/drm");
 			Mem::has_bandwidth = not AppleBandwidth::traffic.empty();
+			if (Mem::has_bandwidth)
+				Mem::bandwidth_rated_gbs = AppleBandwidth::rated_gbs(compatible, Mem::get_totalMem());
 		}
 
 		//? Init for namespace Cpu

@@ -126,13 +126,83 @@ inline std::string row_text(const std::array<double, 2>& gbs, Row row, int room)
 	return std::string(width - text.size(), ' ') + text;
 }
 
-// The hardware does not report a ceiling, so the meter's full scale is the
-// highest rate seen so far. The floor keeps idle traffic from filling it.
+// The unified memory bandwidth Apple publishes for each chip, in decimal GB/s.
+// The kernel reports no ceiling, so this is the meter's full scale. A row
+// applies when its name is in the machine's devicetree compatible list and
+// the installed memory is within its limit. The first such row wins. Apple
+// rates some chips lower in their smallest memory configuration, and the M5
+// Pro, Max and Ultra share one chip name, so those go by board.
+struct Rating {
+	std::string_view compatible;
+	unsigned max_mem_gib; // 0 for any installed memory
+	double gbs;
+};
+
+inline constexpr Rating ratings[] = {
+	// Apple gives no figure for M1. This is LPDDR4X-4266 on a 128-bit bus,
+	// which fits the ratios Apple quotes for later chips.
+	{"apple,t8103", 0, 68},   // M1
+	{"apple,t6000", 0, 200},  // M1 Pro
+	{"apple,t6001", 0, 400},  // M1 Max
+	{"apple,t6002", 0, 800},  // M1 Ultra
+	{"apple,t8112", 0, 100},  // M2
+	{"apple,t6020", 0, 200},  // M2 Pro
+	{"apple,t6021", 0, 400},  // M2 Max
+	{"apple,t6022", 0, 800},  // M2 Ultra
+	{"apple,t8122", 0, 100},  // M3
+	{"apple,t6030", 0, 150},  // M3 Pro
+	{"apple,t6034", 0, 300},  // M3 Max, 14-core CPU
+	{"apple,t6031", 0, 400},  // M3 Max, 16-core CPU
+	{"apple,t6032", 0, 819},  // M3 Ultra
+	{"apple,t8132", 0, 120},  // M4
+	{"apple,t6040", 0, 273},  // M4 Pro
+	{"apple,t6041", 40, 410}, // M4 Max, 36 GB
+	{"apple,t6041", 0, 546},  // M4 Max
+	{"apple,t8140", 0, 60},   // A18 Pro
+	{"apple,t8142", 0, 153},  // M5
+	{"apple,j714s", 0, 307},  // M5 Pro
+	{"apple,j716s", 0, 307},
+	{"apple,j873s", 0, 307},
+	{"apple,k114s", 0, 307},
+	{"apple,k116s", 0, 307},
+	{"apple,j714c", 40, 460}, // M5 Max, 36 GB
+	{"apple,j716c", 40, 460},
+	{"apple,j775c", 40, 460},
+	{"apple,k114c", 40, 460},
+	{"apple,k116c", 40, 460},
+	{"apple,j714c", 0, 614},  // M5 Max
+	{"apple,j716c", 0, 614},
+	{"apple,j775c", 0, 614},
+	{"apple,k114c", 0, 614},
+	{"apple,k116c", 0, 614},
+	{"apple,j775d", 0, 1200}, // M5 Ultra
+	{"apple,t8152", 20, 153}, // M6, 16 GB
+	{"apple,t8152", 0, 170},  // M6
+};
+
+// compatible is the content of /proc/device-tree/compatible: names that each
+// end in a NUL.
+inline std::optional<double> rated_gbs(std::string_view compatible, uint64_t mem_bytes) {
+	for (const auto& rating : ratings) {
+		if (rating.max_mem_gib && mem_bytes > uint64_t{rating.max_mem_gib} << 30) continue;
+		for (size_t start = 0; start < compatible.size();) {
+			const size_t end = std::min(compatible.find('\0', start), compatible.size());
+			if (compatible.substr(start, end - start) == rating.compatible) return rating.gbs;
+			start = end + 1;
+		}
+	}
+	return {};
+}
+
+// The meter's full scale is the chip's rating. The sampled estimate can
+// briefly exceed it, so the meter clamps. A machine without a rating gets the
+// highest rate seen so far, and the floor keeps idle traffic from filling it.
 class Scale {
 	double peak = 50;
 
 public:
-	int percent(double gbs) {
+	int percent(double gbs, std::optional<double> rated = {}) {
+		if (rated) return std::clamp<long>(std::lround(gbs * 100 / *rated), 0, 100);
 		peak = std::max(peak, gbs);
 		return std::clamp<long>(std::lround(gbs * 100 / peak), 0, 100);
 	}

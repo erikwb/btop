@@ -293,6 +293,8 @@ namespace Mem {
 	//* The kernel offers DRAM traffic samples. The CPU box shows them as a meter
 	//* row. The memory box shows them on its border when the CPU box is hidden.
 	inline bool has_bandwidth = false;
+	//* The full scale of that meter in decimal GB/s, for chips with a known rating.
+	inline std::optional<double> bandwidth_rated_gbs;
 
 	struct disk_info {
 		std::filesystem::path dev;
