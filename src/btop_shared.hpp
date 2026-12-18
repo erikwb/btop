@@ -96,6 +96,12 @@ namespace Shared {
 	//* Initialize platform specific needed variables and check for errors
 	void init();
 
+#if defined(__linux__) && defined(__aarch64__)
+	//* Open the counters that need CAP_PERFMON, then give the capability up.
+	//* The first thing main does, before it reads any argument, variable or file.
+	void open_privileged();
+#endif
+
 	extern long coreCount, page_size, clk_tck;
 
 #if defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)

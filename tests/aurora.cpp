@@ -48,48 +48,51 @@ int main() {
 	assert(monitor.update(clients, t += 1s).percent == 100);
 
 	namespace fs = std::filesystem;
-	auto temp = (fs::temp_directory_path() / "btop-drm-XXXXXX").string();
+	auto temp = (fs::temp_directory_path() / "btop-pmu-XXXXXX").string();
 	assert(mkdtemp(temp.data()));
 	const fs::path root(temp);
-	for (const auto name : {"card", "card0-DP-1", "renderD128", "card12"}) {
-		const auto device = root / name / "device";
-		fs::create_directories(device);
-		std::ofstream(device / "dram_traffic") << "5 10 100 0\n";
-	}
-	assert(AppleBandwidth::find_traffic(root) == root / "card12/device/dram_traffic");
-	fs::remove(root / "card12/device/dram_traffic");
-	assert(AppleBandwidth::find_traffic(root).empty());
+	assert(!AppleBandwidth::find_pmu(root));
+	fs::create_directories(root / "events");
+	std::ofstream(root / "type") << "12\n";
+	std::ofstream(root / "cpumask") << "4-7\n";
+	std::ofstream(root / "events/read_bytes") << "event=0x0\n";
+	assert(!AppleBandwidth::find_pmu(root)); // no write event
+	std::ofstream(root / "events/write_bytes") << "event=0x1\n";
+	const auto pmu = AppleBandwidth::find_pmu(root);
+	assert(pmu && pmu->type == 12 && pmu->cpu == 4 && pmu->read_config == 0 && pmu->write_config == 1);
+	AppleBandwidth::Reader reader;
+	assert(!reader.open(root / "missing") && !reader.read());
 	fs::remove_all(root);
-	assert(AppleBandwidth::find_traffic(root).empty());
+	assert(AppleBandwidth::parse_event("event=0x1f\n") == 0x1fu);
+	assert(!AppleBandwidth::parse_event("event=1") && !AppleBandwidth::parse_event("event=0x"));
+	assert(!AppleBandwidth::parse_event("event=0x1,umask=2") && !AppleBandwidth::parse_event(""));
+	assert(AppleBandwidth::parse_first("0\n") == 0u && AppleBandwidth::parse_first("12") == 12u);
+	assert(!AppleBandwidth::parse_first("") && !AppleBandwidth::parse_first("x"));
 
+	// A group read is the event count, the time counted and one count each.
+	assert(!AppleBandwidth::parse_group({2, 10, 100, 0}, 24));
+	assert(!AppleBandwidth::parse_group({1, 10, 100, 0}, 32));
 	AppleBandwidth::Monitor bandwidth;
-	auto sample = [&bandwidth](const char* values) {
-		std::istringstream input(values);
-		return bandwidth.update(AppleBandwidth::parse(input));
+	auto sample = [&bandwidth](uint64_t time_ns, uint64_t read, uint64_t written) {
+		return bandwidth.update(AppleBandwidth::parse_group({2, time_ns, read, written}, 32));
 	};
-	assert(!sample("5 10 100 0") && !bandwidth.restarted());
-	assert(!sample("5 10 100 0") && !bandwidth.restarted()); // no rate to keep at startup
-	auto rates = sample("5 500000010 125000000100 6250000000");
+	const auto failed = [&bandwidth] { return bandwidth.update({}); };
+	assert(!bandwidth.starting() && !sample(10, 100, 0) && bandwidth.starting());
+	assert(!sample(10'000'010, 4000, 0) && bandwidth.starting()); // too soon for a rate
+	auto rates = sample(500'000'010, 125'000'000'100, 6'250'000'000);
+	assert(rates && (*rates)[0] == 250. && (*rates)[1] == 12.5 && !bandwidth.starting());
+	rates = sample(510'000'010, 135'000'000'100, 6'250'000'000); // too soon: keep the rate
 	assert(rates && (*rates)[0] == 250. && (*rates)[1] == 12.5);
-	rates = sample("5 500000010 125000000100 6250000000"); // refresh faster than the driver
-	assert(rates && (*rates)[0] == 250. && (*rates)[1] == 12.5 && !bandwidth.restarted());
-	rates = sample("5 800000010 125000000100 6250000000");
-	assert(rates && !(*rates)[0] && !(*rates)[1]);
-	assert(!sample("5 900000010 0 0") && bandwidth.restarted()); // counter reset
-	assert(!sample("6 900000020 40 0") && bandwidth.restarted()); // idle timeout or resume
-	assert(!sample("6 900000020 40 0") && !bandwidth.restarted()); // next sample not ready
-	rates = sample("6 900000030 16777256 0");
-	assert(rates && (*rates)[0] == 1677721.6 && !(*rates)[1] && !bandwidth.restarted());
-	rates = sample(""); // unreadable around suspend
-	assert(rates && (*rates)[0] == 1677721.6 && !bandwidth.restarted());
-	assert(sample("") && !sample("") && !bandwidth.restarted()); // gone after two
-	rates = sample("6 900000040 16777256 10");
-	assert(rates && !(*rates)[0] && (*rates)[1] == 1.); // same epoch after a failed read
-	assert(!sample("7 900000050 0 0") && bandwidth.restarted());
-	assert(!sample("6 900000040 -1 0"));
-	assert(!sample("6 900000050 1 0 extra"));
-	assert(!sample("6 900000060 18446744073709551616 0"));
-	assert(!sample("6 900000070 1"));
+	rates = sample(1'000'000'010, 135'000'000'100, 6'250'000'000); // counted from the last rate
+	assert(rates && (*rates)[0] == 20. && !(*rates)[1]);
+	rates = failed(); // unreadable
+	assert(rates && (*rates)[0] == 20. && !bandwidth.starting());
+	assert(failed() && !failed() && !bandwidth.starting()); // gone after two
+	rates = sample(2'000'000'010, 135'000'000'100, 7'250'000'000); // same counts after failed reads
+	assert(rates && !(*rates)[0] && (*rates)[1] == 1.);
+	assert(!sample(2'100'000'010, 0, 0) && bandwidth.starting()); // counts restarted
+	rates = sample(2'200'000'010, 100'000'000, 0);
+	assert(rates && (*rates)[0] == 1. && !(*rates)[1]);
 
 	// The CPU box row: label, meter and rates always fill the room exactly.
 	const std::array rates_gbs{540.04, 2.56};

@@ -45,23 +45,29 @@ memory controller plane on M5 Max. It scales the count by the number of
 active channels or planes. Short bursts and uneven access can skew the
 result.
 
-Bandwidth requires the `drm_aurora` driver with the
-[`dram_traffic` interface](https://github.com/aurora-silicon/linux/pull/6807).
-The GPU panel can still work on the older `aurora` driver. No additional
-module, elevated privileges or btop setting is required.
+Bandwidth requires a kernel with the `apple_mcc` perf PMU
+([aurora-silicon/linux#6807](https://github.com/aurora-silicon/linux/pull/6807))
+and the `CAP_PERFMON` capability on the btop binary:
 
-btop reads `/sys/class/drm/cardN/device/dram_traffic` and divides the change
-in byte counts by elapsed nanoseconds. **DRAM BW N/A** means the counters
-are busy or, in the memory box, that the kernel lacks the interface. It also
-shows when btop starts, until the driver has taken its second sample.
+```sh
+sudo setcap cap_perfmon=ep /usr/bin/btop
+```
 
-The driver takes a sample about every quarter second. With a faster update
-interval btop keeps the last rate until the next sample. It also keeps the
-rate across up to two failed reads. After a minute without readers the
-driver releases the counters. Sampling then restarts on the next read, as
-it does after suspend. btop waits 0.4 seconds for the following sample, so
-the rate does not drop out. With an update interval over a minute each
-rate covers that quarter second only.
+System-wide memory traffic reveals what other processes are doing, so the
+kernel only gives these counters to privileged readers, as it does for every
+system-wide perf event. btop opens the two counters before it does anything
+else and then gives the capability up. No btop setting is required. With the
+capability on the binary, everyone who can run btop sees the system-wide rate
+on its screen. A btop with a file capability also cannot be traced or dumped
+by its user, and the C library ignores variables such as `LD_PRELOAD` for it.
+
+btop reads the bytes read and written and the time the counters have run, and
+divides the change in bytes by the change in time. **DRAM BW N/A** in the
+memory box means that btop could not open the counters: the kernel lacks the
+PMU or btop lacks the capability. If something else is using the hardware
+counters, the rate stays at 0.0 GB/s and the kernel logs a warning. btop waits
+60 ms at startup for a second reading, so the first frame already shows a
+rate. The rate stays on screen at any update interval.
 
 ## Older Apple GPU interfaces
 

@@ -830,6 +830,10 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 
 	Global::start_time = time_s();
 
+#if defined(__linux__) && defined(__aarch64__)
+	Shared::open_privileged();
+#endif
+
 	//? Save real and effective userid's and drop privileges until needed if running with SUID bit set
 	Global::real_uid = getuid();
 	Global::set_uid = geteuid();

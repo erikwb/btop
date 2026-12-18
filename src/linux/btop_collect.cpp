@@ -385,21 +385,17 @@ namespace Mem {
 }
 
 namespace AppleBandwidth {
-	fs::path traffic;
+	Reader reader;
 
 	//? One monitor serves the CPU box or, when that is hidden, the memory box
 	auto sample() -> std::optional<std::array<double, 2>> {
 		static Monitor monitor;
-		const auto read = [] {
-			ifstream input(traffic);
-			return monitor.update(parse(input));
-		};
-		auto rate = read();
-		// Sampling restarts after suspend, with both boxes hidden or after a
-		// refresh interval over a minute. Wait for the next sample to avoid a gap.
-		if (monitor.restarted()) {
-			sleep_ms(400);
-			rate = read();
+		auto rate = monitor.update(reader.read());
+		// A rate needs two samples some time apart. Wait for the second at
+		// startup, so that the first frame already shows one.
+		if (monitor.starting()) {
+			sleep_ms(60);
+			rate = monitor.update(reader.read());
 		}
 		return rate;
 	}
@@ -409,6 +405,14 @@ namespace Shared {
 
 	fs::path procPath, passwd_path;
 	long pageSize, clkTck, coreCount;
+
+	void open_privileged() {
+		Mem::has_bandwidth = AppleBandwidth::reader.open(AppleBandwidth::pmu_path);
+		if (not AppleBandwidth::drop_perfmon()) {
+			AppleBandwidth::reader.close();
+			Mem::has_bandwidth = false;
+		}
+	}
 
 	void init() {
 
@@ -443,12 +447,8 @@ namespace Shared {
 		}
 
 		//? DRAM traffic on Apple unified memory, shown in the CPU or the memory box
-		if (const string compatible = readfile("/proc/device-tree/compatible", ""); compatible.starts_with("apple,")) {
-			AppleBandwidth::traffic = AppleBandwidth::find_traffic("/sys/class/drm");
-			Mem::has_bandwidth = not AppleBandwidth::traffic.empty();
-			if (Mem::has_bandwidth)
-				Mem::bandwidth_rated_gbs = AppleBandwidth::rated_gbs(compatible, Mem::get_totalMem());
-		}
+		if (Mem::has_bandwidth)
+			Mem::bandwidth_rated_gbs = AppleBandwidth::rated_gbs(readfile("/proc/device-tree/compatible", ""), Mem::get_totalMem());
 
 		//? Init for namespace Cpu
 		Cpu::current_cpu.core_percent.insert(Cpu::current_cpu.core_percent.begin(), Shared::coreCount, {});
