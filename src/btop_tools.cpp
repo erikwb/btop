@@ -122,10 +122,10 @@ namespace Term {
         bool net = boxes.find("net") != string::npos;
         bool proc = boxes.find("proc") != string::npos;
 	#ifdef GPU_SUPPORT
-		int gpu = 0;
-        if (Gpu::count > 0)
-        	for (char i = '0'; i <= '5'; i++)
-        		gpu += (boxes.contains("gpu"s + i) ? 1 : 0);
+		int accelerator_height = 0;
+		for (size_t i = 0; i < Gpu::gpu_b_height_offsets.size() and i < 6; ++i)
+			if (boxes.contains("gpu"s + std::to_string(i)))
+				accelerator_height += Gpu::gpu_b_height_offsets[i] + 4;
 	#endif
         int width = 0;
 		if (mem) width = Mem::min_width;
@@ -133,15 +133,14 @@ namespace Term {
 		width += (proc ? Proc::min_width : 0);
 		if (cpu and width < Cpu::min_width) width = Cpu::min_width;
 	#ifdef GPU_SUPPORT
-		if (gpu != 0 and width < Gpu::min_width) width = Gpu::min_width;
+		if (accelerator_height != 0 and width < Gpu::min_width) width = Gpu::min_width;
 	#endif
 
 		int height = (cpu ? Cpu::min_height : 0);
 		if (proc) height += Proc::min_height;
 		else height += (mem ? Mem::min_height : 0) + (net ? Net::min_height : 0);
 	#ifdef GPU_SUPPORT
-		for (int i = 0; i < gpu; i++)
-			height += Gpu::gpu_b_height_offsets[i] + 4;
+		height += accelerator_height;
 	#endif
 
 		return { width, height };

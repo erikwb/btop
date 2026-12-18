@@ -148,6 +148,12 @@ namespace Gpu {
 				 decoder_utilization = true;
 	};
 
+	// ANEs share the numbered accelerator panels, but have no GPU memory or clock.
+	struct ane_info {
+		uint64_t jobs = 0;
+		double jobs_per_second = 0;
+	};
+
 	//* Per-device container for GPU info
 	struct gpu_info {
 		std::unordered_map<string, deque<long long>> gpu_percent = {
@@ -167,6 +173,7 @@ namespace Gpu {
 		long long mem_total = 0;
 		long long mem_used = 0;
 		bool gpu_utilization_valid = true; // Qualified telemetry can become stale.
+		bool gpu_clock_valid = true; // Otherwise the clock reads "idle" at 0% load.
 		bool mem_is_shared = false;
 		bool mem_total_is_limit = false;
 		deque<long long> mem_utilization_percent = {0}; // TODO: properly handle GPUs that can't report some stats
@@ -179,10 +186,19 @@ namespace Gpu {
 		long long decoder_utilization = 0;
 
 		gpu_info_supported supported_functions;
+		std::optional<ane_info> ane;
+
+		bool is_idle() const {
+			const auto& usage = gpu_percent.at("gpu-totals");
+			return supported_functions.gpu_utilization and gpu_utilization_valid
+				and not usage.empty() and usage.back() == 0;
+		}
 
 		// vector<proc_info> graphics_processes = {}; // TODO
 		// vector<proc_info> compute_processes = {};
 	};
+
+	extern vector<gpu_info> gpus;
 
 	namespace Nvml {
 		extern bool shutdown();
@@ -291,6 +307,8 @@ namespace Mem {
 	};
 
 	struct mem_info {
+		bool show_bandwidth = false;
+		std::optional<std::array<double, 2>> bandwidth_gbs; // DRAM reads and writes, decimal GB/s
 		std::unordered_map<string, uint64_t> stats =
 			{{"used", 0}, {"available", 0}, {"cached", 0}, {"free", 0},
 			{"swap_total", 0}, {"swap_used", 0}, {"swap_free", 0}};

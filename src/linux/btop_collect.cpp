@@ -56,6 +56,9 @@ tab-size = 4
 #include "../btop_shared.hpp"
 #include "../btop_tools.hpp"
 #include "asahi_memory.hpp"
+#include "aurora_drm.hpp"
+#include "apple_bandwidth.hpp"
+#include "apple_ane.hpp"
 
 #if defined(GPU_SUPPORT)
 	// Redefining C++ keywords fortunately has a warning in clang, however it's unavoidable here
@@ -176,6 +179,55 @@ namespace Cpu {
 
 namespace Gpu {
 	vector<gpu_info> gpus;
+
+	namespace Ane {
+		struct Device {
+			size_t index;
+			fs::path stats;
+			AppleAne::Monitor monitor;
+		};
+		static vector<Device> devices;
+
+		static void init() {
+			for (const auto& stats : AppleAne::discover("/sys/class/accel")) {
+				if (gpus.size() >= 6) break; // gpu0 through gpu5
+				devices.push_back({gpus.size(), stats, {}});
+				auto& gpu = gpus.emplace_back();
+				gpu_names.resize(gpus.size());
+				gpu_names.back() = "Apple Neural Engine";
+				gpu.ane.emplace();
+				gpu.supported_functions = {
+					.gpu_utilization = true, .mem_utilization = false,
+					.gpu_clock = false, .mem_clock = false,
+					.pwr_usage = false, .pwr_state = false, .temp_info = false,
+					.mem_total = false, .mem_used = false,
+					.pcie_txrx = false, .encoder_utilization = false, .decoder_utilization = false,
+				};
+				gpu.gpu_utilization_valid = false;
+				gpu.gpu_percent.at("gpu-totals").push_back(0);
+			}
+		}
+
+		static void collect() {
+			for (auto& device : devices) {
+				ifstream input(device.stats);
+				const auto counters = AppleAne::parse(input);
+				const auto rates = device.monitor.update(counters, AppleAne::Clock::now());
+				auto& gpu = gpus[device.index];
+				if (rates.has_value() != gpu.gpu_utilization_valid) {
+					for (size_t i = 0; i < Gpu::redraw.size(); ++i) Gpu::redraw[i] = true;
+					Cpu::redraw = true;
+				}
+				gpu.gpu_utilization_valid = rates.has_value();
+				if (rates) {
+					gpu.gpu_percent.at("gpu-totals").push_back(rates->percent);
+					gpu.ane->jobs_per_second = rates->jobs_per_second;
+					gpu.ane->jobs = counters->jobs;
+				}
+			}
+		}
+	}
+
 	//? NVIDIA data collection
 	namespace Nvml {
 		//? NVML defines, structs & typedefs
@@ -411,7 +463,10 @@ namespace Shared {
 		if (shown_gpus.contains("intel")) {
 			Gpu::Intel::init();
 		}
-		if (shown_gpus.contains("apple")) Gpu::AppleSysfs::init();
+		if (shown_gpus.contains("apple")) {
+			Gpu::AppleSysfs::init();
+			Gpu::Ane::init();
+		}
 
 		if (not Gpu::gpu_names.empty()) {
 			for (const auto& gpu : Gpu::gpus) {
@@ -432,6 +487,7 @@ namespace Shared {
 			gpu_b_height_offsets.resize(gpus.size());
 			for (size_t i = 0; i < gpu_b_height_offsets.size(); ++i)
 				gpu_b_height_offsets[i] = gpus[i].supported_functions.gpu_utilization
+					   + 2 * gpus[i].ane.has_value()
 					   + gpus[i].supported_functions.pwr_usage
 					   + (gpus[i].supported_functions.encoder_utilization or gpus[i].supported_functions.decoder_utilization)
 					   + (gpus[i].supported_functions.mem_total or gpus[i].supported_functions.mem_used)
@@ -2235,6 +2291,7 @@ namespace Gpu {
 			fs::path activity;
 			size_t index;
 			int invalid_ticks = 0;
+			int clock_invalid_ticks = 0;
 		};
 		vector<device_info> devices;
 
@@ -2244,7 +2301,9 @@ namespace Gpu {
 			for (int attempt = 0;; ++attempt) {
 				ifstream input(path);
 				auto activity = AsahiMemory::parse_activity(input);
-				if (activity.percent or not activity.qualified or attempt == 4) return activity;
+				//? An idle GPU is gated and has no clock to wait for.
+				const bool clock_done = activity.clock_mhz or not activity.clock_supported or activity.percent == 0;
+				if (((activity.percent or not activity.qualified) and clock_done) or attempt == 4) return activity;
 				sleep_ms(5);
 			}
 		}
@@ -2261,8 +2320,73 @@ namespace Gpu {
 					static_cast<long long>(round(100.0 * sample.allocated / sample.limit)), 0LL, 100LL));
 		}
 
+		struct drm_device {
+			size_t index;
+			vector<string> nodes;
+			AuroraDrm::Monitor monitor;
+		};
+		vector<drm_device> drm_devices;
+
+		static void collect_drm(drm_device& device) {
+			AuroraDrm::Clients clients;
+			// Only read fdinfo for this card's primary and render nodes. A DRM
+			// file can have many descriptors, even across process boundaries.
+			std::error_code ec;
+			fs::directory_iterator pid(Shared::procPath, ec), end;
+			for (; !ec && pid != end; pid.increment(ec)) {
+				if (!std::isdigit(static_cast<unsigned char>(pid->path().filename().native()[0]))) continue;
+				std::error_code fd_error;
+				fs::directory_iterator fd(pid->path() / "fd", fd_error);
+				for (; !fd_error && fd != end; fd.increment(fd_error)) {
+					char target[64];
+					const auto n = readlink(fd->path().c_str(), target, sizeof(target));
+					if (n <= 0 || rng::find(device.nodes, std::string_view(target, n)) == device.nodes.end()) continue;
+					ifstream info(pid->path() / "fdinfo" / fd->path().filename());
+					if (auto client = AuroraDrm::parse(info)) clients.try_emplace(client->id, *client);
+				}
+			}
+			auto sample = device.monitor.update(std::move(clients), AuroraDrm::Clock::now());
+			auto& gpu = gpus[device.index];
+			if (sample.percent.has_value() != gpu.gpu_utilization_valid) {
+				for (size_t i = 0; i < Gpu::redraw.size(); ++i) Gpu::redraw[i] = true;
+				Cpu::redraw = true;
+			}
+			gpu.gpu_utilization_valid = sample.percent.has_value();
+			if (sample.percent) gpu.gpu_percent.at("gpu-totals").push_back(*sample.percent);
+			gpu.mem_used = sample.resident.value_or(-1);
+			if (sample.clock_mhz) gpu.supported_functions.gpu_clock = true;
+			gpu.gpu_clock_speed = sample.clock_mhz.value_or(0);
+			gpu.gpu_clock_valid = gpu.gpu_clock_speed > 0;
+		}
+
+		static void init_drm(const fs::path& path, const string& card) {
+			drm_device device{gpus.size(), {"/dev/dri/" + card}, {}};
+			std::error_code ec;
+			fs::directory_iterator node(path / "drm", ec), end;
+			for (; !ec && node != end; node.increment(ec)) {
+				const auto name = node->path().filename().string();
+				if (name.starts_with("renderD")) device.nodes.push_back("/dev/dri/" + name);
+			}
+			auto& gpu = gpus.emplace_back();
+			gpu_names.resize(gpus.size());
+			gpu_names[device.index] = "Apple AGX (Aurora)";
+			gpu.supported_functions = {
+				.gpu_utilization = true, .mem_utilization = false,
+				.gpu_clock = false, .mem_clock = false,
+				.pwr_usage = false, .pwr_state = false, .temp_info = false,
+				.mem_total = false, .mem_used = true,
+				.pcie_txrx = false, .encoder_utilization = false, .decoder_utilization = false,
+			};
+			gpu.mem_is_shared = true;
+			gpu.gpu_utilization_valid = false;
+			gpu.gpu_percent.at("gpu-totals").push_back(0);
+			collect_drm(device);
+			drm_devices.push_back(std::move(device));
+			Logger::info("Aurora DRM client accounting: {}", card);
+		}
+
 		bool init() {
-			if (not devices.empty()) return false;
+			if (not devices.empty() or not drm_devices.empty()) return false;
 			std::error_code ec;
 			fs::directory_iterator it("/sys/class/drm", ec), end;
 			for (; not ec and it != end; it.increment(ec)) {
@@ -2272,11 +2396,18 @@ namespace Gpu {
 				const auto device = it->path() / "device";
 				std::error_code driver_error;
 				const auto driver = fs::read_symlink(device / "driver", driver_error).filename();
+				if (!driver_error && driver == "drm_aurora") {
+					init_drm(device, name);
+					continue;
+				}
 				if (driver_error or (driver != "asahi" and driver != "apple-gpu" and driver != "aurora")) continue;
 				const auto memory = device / "gpu_memory";
 				ifstream input(memory);
 				const auto sample = AsahiMemory::parse(input);
-				if (not sample) continue;
+				if (not sample) {
+					if (driver == "aurora") init_drm(device, name);
+					continue;
+				}
 
 				const auto activity = read_activity(device / "agx_stats");
 				const auto index = gpus.size();
@@ -2287,28 +2418,38 @@ namespace Gpu {
 				auto& gpu = gpus.back();
 				gpu.supported_functions = {
 					.gpu_utilization = activity.qualified, .mem_utilization = false,
-					.gpu_clock = false, .mem_clock = false,
+					.gpu_clock = activity.clock_supported, .mem_clock = false,
 					.pwr_usage = false, .pwr_state = false, .temp_info = false,
 					.mem_total = sample->limit > 0, .mem_used = true,
 					.pcie_txrx = false, .encoder_utilization = false, .decoder_utilization = false,
 				};
 				gpu.gpu_utilization_valid = activity.percent.has_value();
+				gpu.gpu_clock_valid = activity.clock_mhz.has_value();
+				gpu.gpu_clock_speed = activity.clock_mhz.value_or(0);
 				gpu.gpu_percent.at("gpu-totals").push_back(activity.percent.value_or(0));
 				gpu.mem_is_shared = true;
 				gpu.mem_total_is_limit = true;
 				update(gpu, *sample);
-				devices.push_back({memory, device / "agx_stats", index, 0});
+				devices.push_back({memory, device / "agx_stats", index, 0, 0});
 				Logger::info("Apple GPU shared-memory accounting: {}; qualified activity: {}", memory.string(), activity.qualified);
 			}
-			return not devices.empty();
+			return not devices.empty() or not drm_devices.empty();
 		}
 
 		void collect() {
+			for (auto& device : drm_devices) collect_drm(device);
 			for (auto& device : devices) {
 				ifstream input(device.memory);
 				auto& gpu = gpus[device.index];
 				if (const auto sample = AsahiMemory::parse(input)) update(gpu, *sample);
 				const auto activity = read_activity(device.activity);
+				//? A gated GPU has no clock and reads idle; otherwise ride out short gaps as below.
+				if (activity.clock_mhz) {
+					device.clock_invalid_ticks = 0;
+					gpu.gpu_clock_speed = *activity.clock_mhz;
+					gpu.gpu_clock_valid = true;
+				} else if (activity.percent == 0 or ++device.clock_invalid_ticks > hold_ticks)
+					gpu.gpu_clock_valid = false;
 				auto& totals = gpu.gpu_percent.at("gpu-totals");
 				if (activity.percent) {
 					device.invalid_ticks = 0;
@@ -2341,6 +2482,8 @@ namespace Gpu {
 		Intel::collect<0>(gpus.data() + Nvml::device_count + Rsmi::device_count + Asysfs::device_count); // size = Intel::device_count
 		AppleSysfs::collect();
 
+		Ane::collect();
+
 		//* Calculate average usage
 		long long avg = 0;
 		size_t utilization_count = 0;
@@ -2348,11 +2491,11 @@ namespace Gpu {
 		long long mem_total = 0;
 		long long pwr_total = 0;
 		for (auto& gpu : gpus) {
-			if (gpu.supported_functions.gpu_utilization and gpu.gpu_utilization_valid) {
+			if (not gpu.ane and gpu.supported_functions.gpu_utilization and gpu.gpu_utilization_valid) {
 				avg += gpu.gpu_percent.at("gpu-totals").back();
 				++utilization_count;
 			}
-			if (gpu.supported_functions.mem_used)
+			if (gpu.supported_functions.mem_used and gpu.supported_functions.mem_total)
 				mem_usage_total += gpu.mem_used;
 			if (gpu.supported_functions.mem_total)
 				mem_total += gpu.mem_total;
@@ -2459,6 +2602,15 @@ namespace Mem {
 		auto zfs_arc_cached = Config::getB("zfs_arc_cached");
 		auto totalMem = get_totalMem();
 		auto& mem = current_mem;
+
+		static const bool apple = readfile("/proc/device-tree/compatible", "").starts_with("apple,");
+		if (apple) {
+			static AppleBandwidth::Monitor bandwidth;
+			static const auto traffic = AppleBandwidth::find_traffic("/sys/class/drm");
+			ifstream input(traffic);
+			mem.show_bandwidth = true;
+			mem.bandwidth_gbs = bandwidth.update(AppleBandwidth::parse(input));
+		}
 
 		mem.stats.at("swap_total") = 0;
 

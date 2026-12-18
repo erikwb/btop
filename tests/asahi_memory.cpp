@@ -29,4 +29,24 @@ int main() {
     assert(!activity("utilisation_status valid\n").percent);
     assert(!activity("util1 100\nutil2 100\n").qualified);
     assert(!activity("unsupported\n").qualified);
+    // Utilization can be available without a performance state.
+    const auto none = activity("utilisation_status valid\nutil_device_percent 5\npstate_status unsupported\npstate unsupported\nachieved_frequency_hz unsupported\n");
+    assert(none.percent == 5 && !none.clock_supported && !none.clock_mhz);
+    const auto running = activity("utilisation_status valid\nutil_device_percent 46\npstate_status valid\npstate 13\nrequested_frequency_hz unsupported\nachieved_frequency_hz 1620000000\n");
+    assert(running.clock_supported && running.clock_mhz == 1620 && running.percent == 46);
+    assert(activity("pstate_status valid\nachieved_frequency_hz 338000000\n").clock_mhz == 338);
+    const auto gated = activity("utilisation_status valid\nutil_device_percent 0\npstate_status stale\npstate unsupported\nachieved_frequency_hz unsupported\n");
+    assert(gated.clock_supported && !gated.clock_mhz && gated.percent == 0);
+    assert(activity("pstate_status unavailable\nachieved_frequency_hz unsupported\n").clock_supported);
+    assert(!activity("pstate_status stale\nachieved_frequency_hz 1620000000\n").clock_mhz);
+    assert(!activity("pstate_status valid\nachieved_frequency_hz 0\n").clock_mhz);
+    assert(!activity("pstate_status valid\nachieved_frequency_hz -1\n").clock_mhz);
+    assert(!activity("pstate_status valid\nachieved_frequency_hz 1620000000x\n").clock_mhz);
+    assert(!activity("pstate_status valid\nachieved_frequency_hz 1\nachieved_frequency_hz 2\n").clock_mhz);
+    assert(!activity("pstate_status valid valid\nachieved_frequency_hz 1620000000\n").clock_supported);
+    // A malformed clock does not hide utilisation, nor the reverse.
+    const auto bad_clock = activity("utilisation_status valid\nutil_device_percent 9\npstate_status valid\nachieved_frequency_hz x\n");
+    assert(bad_clock.percent == 9 && bad_clock.clock_supported && !bad_clock.clock_mhz);
+    const auto bad_util = activity("utilisation_status valid\nutil_device_percent x\npstate_status valid\nachieved_frequency_hz 1620000000\n");
+    assert(!bad_util.percent && bad_util.clock_mhz == 1620);
 }

@@ -1,7 +1,57 @@
-# Apple GPU monitoring on J716c Linux
+# Apple GPU, Neural Engine and memory bandwidth on Linux
 
-Local patch on upstream btop v1.4.8. Recognizes the `aurora`, `asahi`, and
-`apple-gpu` platform drivers without assuming a DRM card number.
+Press **5** to toggle the first GPU, or include `gpu0` in `shown_boxes`.
+Keep `apple` in `shown_gpus` (the default). The memory box works independently
+of the GPU box.
+
+## Aurora DRM
+
+On `drm_aurora` and on `aurora` without the older memory ledger, btop reads
+DRM client accounting from `/proc/*/fdinfo`. It counts each readable client
+once. GPU load is the busiest engine's share of the interval, summed across
+clients and capped at 100%. Engines can run concurrently. **Shmem used**
+sums resident system memory reported by those clients. Buffers shared by
+different clients may appear in both totals. Process permissions can limit
+coverage. A clock appears when the driver reports a frequency.
+
+## Apple Neural Engine
+
+Press **6** on a Mac with one GPU to toggle the ANE panel, or add `gpu1`
+to `shown_boxes`. btop assigns the ANE the next device slot after the
+GPUs. Keep `apple` in `shown_gpus`. With the default settings the CPU box
+also shows a brief ANE meter when the panel is closed.
+
+The graph shows the percentage of elapsed time with ANE work in flight.
+Overlapping jobs count once. **Jobs/s** counts completed submissions per
+second and **Completed** counts submissions since driver bind, including
+ones that reported errors. The ANE stays out of GPU averages. A missing
+or reset sample shows **N/A** until two valid readings are available.
+
+This uses the driver's readable `ane_stats` under `/sys/class/accel`.
+The panel appears only when the driver exposes valid counters at startup.
+
+## DRAM bandwidth
+
+With a compatible Aurora driver, the bottom of the memory box shows the
+estimated system-wide read + write rate in decimal GB/s. Wider layouts show
+**R** and **W** separately. The estimate includes CPU, GPU and other memory
+traffic. The driver samples one striped DRAM channel on M1 and M4 or one
+memory controller plane on M5 Max. It scales the count by the number of
+active channels or planes. Short bursts and uneven access can skew the
+result.
+
+Bandwidth requires the `drm_aurora` driver with the
+[`dram_traffic` interface](https://github.com/aurora-silicon/linux/pull/6807).
+The GPU panel can still work on the older `aurora` driver. No additional
+module, elevated privileges or btop setting is required.
+
+btop reads `/sys/class/drm/cardN/device/dram_traffic` and divides the change
+in byte counts by elapsed nanoseconds. **DRAM BW N/A** means the interface
+is missing, the counters are busy or btop is waiting for two valid samples.
+After a minute without readers the driver releases the counters. Keep
+the update interval below one minute for continuous measurements.
+
+## Older Apple GPU interfaces
 
 The GPU panel reads the driver's `gpu_memory` ledger. **Used** is
 `user_committed + kernel_resident`, matching the driver's allocation budget;
@@ -16,49 +66,21 @@ not zero. The driver reports `stale` for about 10 ms whenever the GPU powers
 up from a gate, so a stale read is retried for up to 20 ms, and a reading
 still missing after that repeats the last value for up to two updates before
 the panel shows unavailable. The utilization history is kept across
-unavailable periods. Unqualified legacy counters are not interpreted. Clocks, power,
-temperature and bandwidth utilization remain unsupported.
+unavailable periods. Unqualified legacy counters are not interpreted.
 
-## Build on framework
+On kernels that report the GPU's performance state (`pstate_status` other
+than `unsupported`), the GPU box's title shows `achieved_frequency_hz` in
+MHz while `pstate_status` is `valid`. A power-gated GPU has no clock and
+reads `idle`. A clock missing while the GPU is busy is held for up to two
+updates, as utilization is, and then reads `-- MHz`. Kernels that report no
+performance state draw no clock. These interfaces do not supply power, temperature or DRAM traffic.
 
-```sh
-cmake -S . -B build-arm -G Ninja \
-  -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-  -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
-  -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
-  -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc' \
-  -DCMAKE_BUILD_TYPE=Release -DBTOP_GPU=ON -DBTOP_LTO=OFF \
-  -DBUILD_TESTING=OFF
-cmake --build build-arm -j 6
-```
+## Build and test on Linux
 
-## Validation (2026-11-07)
-
-- ARM64 and native builds passed.
-- Standalone parser tests passed under ASan/UBSan, including malformed,
-  missing, duplicate, negative, overflowing and stale readings.
-- Native UI tested with an isolated mount namespace and synthetic sysfs:
-  150x48 full layout and 80x24 GPU-only layout, unavailable -> 73% -> stale
-  -> valid 0%. Both passed without showing stale utilization as zero.
-- Live J716c test on `7.3.0-j716c-on1012g19+`: clean exit, real memory readings,
-  49 valid utilization observations and transitions back to unavailable.
-  Captured GPU panel showed 46% and 5.47 GiB allocated / 84.3 GiB limit.
-- 2026-11-11, on `7.3.0-ewb105+`: at a 200 ms update interval for 60 s,
-  with 5% of reads stale (runs of 11 ms or less), the previous build showed
-  "GPU load unavailable" 16 times and cleared the history each time. This
-  build showed it 0 times. Synthetic sysfs: a 120 ms stale blip drew nothing,
-  1 s of stale showed GPU N/A, and both layouts passed.
-- Evidence and UI harness are retained under `validation/` (not committed).
-
-Standalone parser test:
+Build with GPU support enabled. The GPU and ANE panels require it.
 
 ```sh
-g++ -std=c++23 -Wall -Wextra -Werror -fsanitize=address,undefined \
-  tests/asahi_memory.cpp -o /tmp/btop-asahi-memory-test
-/tmp/btop-asahi-memory-test
+cmake -S . -B build -DBTOP_GPU=ON -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
 ```
-
-The Mac's patched binary is `/usr/local/bin/btop`; the distribution binary
-remains `/usr/bin/btop`. Press **5** to toggle the GPU panel. The original
-configuration is backed up beside `~/.config/btop/btop.conf` with a
-`.pre-j716c-` timestamp suffix. No kernel or boot settings were changed.
