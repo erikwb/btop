@@ -384,6 +384,27 @@ namespace Mem {
 	double old_uptime;
 }
 
+namespace AppleBandwidth {
+	fs::path traffic;
+
+	//? One monitor serves the CPU box or, when that is hidden, the memory box
+	auto sample() -> std::optional<std::array<double, 2>> {
+		static Monitor monitor;
+		const auto read = [] {
+			ifstream input(traffic);
+			return monitor.update(parse(input));
+		};
+		auto rate = read();
+		// Sampling restarts after suspend, with both boxes hidden or after a
+		// refresh interval over a minute. Wait for the next sample to avoid a gap.
+		if (monitor.restarted()) {
+			sleep_ms(400);
+			rate = read();
+		}
+		return rate;
+	}
+}
+
 namespace Shared {
 
 	fs::path procPath, passwd_path;
@@ -419,6 +440,12 @@ namespace Shared {
 		if (clkTck <= 0) {
 			clkTck = 100;
 			Logger::warning("Could not get system clock ticks per second. Defaulting to 100, processes cpu usage might be incorrect.");
+		}
+
+		//? DRAM traffic on Apple unified memory, shown in the CPU or the memory box
+		if (readfile("/proc/device-tree/compatible", "").starts_with("apple,")) {
+			AppleBandwidth::traffic = AppleBandwidth::find_traffic("/sys/class/drm");
+			Mem::has_bandwidth = not AppleBandwidth::traffic.empty();
 		}
 
 		//? Init for namespace Cpu
@@ -1183,6 +1210,9 @@ namespace Cpu {
 		if (getloadavg(cpu.load_avg.data(), cpu.load_avg.size()) < 0) {
 			Logger::error("failed to get load averages");
 		}
+
+		if (Mem::has_bandwidth and Cpu::shown)
+			cpu.dram_bw_gbs = AppleBandwidth::sample();
 
 		ifstream cread;
 
@@ -2603,23 +2633,11 @@ namespace Mem {
 		auto totalMem = get_totalMem();
 		auto& mem = current_mem;
 
+		//? The CPU box shows the DRAM traffic when it can
 		static const bool apple = readfile("/proc/device-tree/compatible", "").starts_with("apple,");
-		if (apple) {
-			static AppleBandwidth::Monitor bandwidth;
-			static const auto traffic = AppleBandwidth::find_traffic("/sys/class/drm");
-			const auto sample = [] {
-				ifstream input(traffic);
-				return bandwidth.update(AppleBandwidth::parse(input));
-			};
-			mem.show_bandwidth = true;
-			mem.bandwidth_gbs = sample();
-			// Sampling restarts after suspend, a hidden memory box or a refresh
-			// interval over a minute. Wait for the next sample to avoid a gap.
-			if (bandwidth.restarted()) {
-				sleep_ms(400);
-				mem.bandwidth_gbs = sample();
-			}
-		}
+		mem.show_bandwidth = apple and not (Cpu::shown and Mem::has_bandwidth);
+		if (mem.show_bandwidth)
+			mem.bandwidth_gbs = AppleBandwidth::sample();
 
 		mem.stats.at("swap_total") = 0;
 

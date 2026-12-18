@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <istream>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace AppleBandwidth {
@@ -79,6 +83,58 @@ public:
 		const double elapsed = now->time_ns - old->time_ns;
 		return rate = std::array{(now->read_bytes - old->read_bytes) / elapsed,
 		                         (now->write_bytes - old->write_bytes) / elapsed};
+	}
+};
+
+// The DRAM row of the CPU box: the label, a meter and the total rate, with
+// reads and writes split out when they fit. Field widths are fixed so the
+// meter stays put while the rates change.
+inline constexpr std::string_view row_label = "DRAM BW";
+
+struct Row {
+	int meter = 0;      // meter cells, 0 for none
+	bool split = false; // separate read and write rates
+};
+
+inline Row row_layout(int room) {
+	const int label = row_label.size();
+	if (room >= label + 1 + 5 + 28) return {room - label - 1 - 28, true};
+	if (room >= label + 1 + 3 + 11) return {room - label - 1 - 11, false};
+	return {};
+}
+
+// Everything after the label and the meter, as wide as the room that is left.
+inline std::string row_text(const std::array<double, 2>& gbs, Row row, int room) {
+	const auto rate = [](double value, bool left = false) {
+		char text[16];
+		std::snprintf(text, sizeof text, value < 999.95 ? (left ? "%-5.1f" : "%5.1f") : (left ? "%-5.0f" : "%5.0f"),
+		              std::min(value, 99999.));
+		return std::string(text);
+	};
+	const double total = gbs[0] + gbs[1];
+	std::string text = ' ' + rate(total) + " GB/s";
+	if (row.split) text += "  R " + rate(gbs[0], true) + " W " + rate(gbs[1], true);
+	if (row.meter) return text;
+
+	const size_t width = std::max<int>(0, room - row_label.size());
+	if (text.size() > width) {
+		char compact[16];
+		std::snprintf(compact, sizeof compact, " %.0fG", std::min(total, 99999.));
+		text = compact;
+	}
+	if (text.size() > width) return std::string(width, ' ');
+	return std::string(width - text.size(), ' ') + text;
+}
+
+// The hardware does not report a ceiling, so the meter's full scale is the
+// highest rate seen so far. The floor keeps idle traffic from filling it.
+class Scale {
+	double peak = 50;
+
+public:
+	int percent(double gbs) {
+		peak = std::max(peak, gbs);
+		return std::clamp<long>(std::lround(gbs * 100 / peak), 0, 100);
 	}
 };
 

@@ -32,10 +32,13 @@ The panel appears only when the driver exposes valid counters at startup.
 
 ## DRAM bandwidth
 
-With a compatible Aurora driver, the bottom of the memory box shows the
-estimated system-wide read + write rate in decimal GB/s. Wider layouts show
-**R** and **W** separately. The estimate includes CPU, GPU and other memory
-traffic. The driver samples one striped DRAM channel on M1 and M4 or one
+With a compatible Aurora driver, the CPU box shows a **DRAM BW** row below
+the GPU and ANE rows: a meter and the estimated system-wide read + write rate
+in decimal GB/s. Wider layouts show **R** and **W** separately. The hardware
+reports no ceiling, so the meter is full at the highest rate seen since btop
+started, and never below 50 GB/s. With the CPU box hidden, the bottom of the
+memory box shows the rate instead. The estimate includes CPU, GPU and other
+memory traffic. The driver samples one striped DRAM channel on M1 and M4 or one
 memory controller plane on M5 Max. It scales the count by the number of
 active channels or planes. Short bursts and uneven access can skew the
 result.
@@ -46,9 +49,9 @@ The GPU panel can still work on the older `aurora` driver. No additional
 module, elevated privileges or btop setting is required.
 
 btop reads `/sys/class/drm/cardN/device/dram_traffic` and divides the change
-in byte counts by elapsed nanoseconds. **DRAM BW N/A** means the interface
-is missing or the counters are busy. It also shows when btop starts, until
-the driver has taken its second sample.
+in byte counts by elapsed nanoseconds. **DRAM BW N/A** means the counters
+are busy or, in the memory box, that the kernel lacks the interface. It also
+shows when btop starts, until the driver has taken its second sample.
 
 The driver takes a sample about every quarter second. With a faster update
 interval btop keeps the last rate until the next sample. It also keeps the

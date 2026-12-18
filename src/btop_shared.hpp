@@ -254,6 +254,7 @@ namespace Cpu {
 		array<double, 3> load_avg;
 		float usage_watts = 0;
 		std::optional<std::vector<std::int32_t>> active_cpus;
+		std::optional<std::array<double, 2>> dram_bw_gbs; // DRAM reads and writes, decimal GB/s
 	};
 
 	//* Collect cpu stats and temperatures
@@ -288,6 +289,10 @@ namespace Mem {
 	const array mem_names { "used"s, "available"s, "cached"s, "free"s };
 	const array swap_names { "swap_used"s, "swap_free"s };
 	extern int disk_ios;
+
+	//* The kernel offers DRAM traffic samples. The CPU box shows them as a meter
+	//* row. The memory box shows them on its border when the CPU box is hidden.
+	inline bool has_bandwidth = false;
 
 	struct disk_info {
 		std::filesystem::path dev;

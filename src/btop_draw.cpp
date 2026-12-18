@@ -30,6 +30,7 @@ tab-size = 4
 
 #include "btop_config.hpp"
 #include "btop_draw.hpp"
+#include "linux/apple_bandwidth.hpp"
 #include "btop_input.hpp"
 #include "btop_log.hpp"
 #include "btop_menu.hpp"
@@ -559,6 +560,9 @@ namespace Cpu {
 	vector<Draw::Graph> graphs_lower;
 	Draw::Meter cpu_meter;
 	vector<Draw::Meter> gpu_meters;
+	Draw::Meter dram_bw_meter;
+	AppleBandwidth::Row dram_bw_row;
+	AppleBandwidth::Scale dram_bw_scale;
 	vector<Draw::Graph> core_graphs;
 	vector<Draw::Graph> temp_graphs;
 	vector<Draw::Graph> gpu_temp_graphs;
@@ -729,6 +733,11 @@ namespace Cpu {
 				}
 			}
 			#endif
+
+			if (Mem::has_bandwidth) {
+				dram_bw_row = AppleBandwidth::row_layout(b_width - 2);
+				dram_bw_meter = Draw::Meter{dram_bw_row.meter, "cpu"};
+			}
 
 			int cpu_meter_width = b_width - (show_temps ? 23 - (b_column_size <= 1 and b_columns == 1 ? 6 : 0) : 11);
 			if (show_watts) {
@@ -910,7 +919,9 @@ namespace Cpu {
 	#ifdef GPU_SUPPORT
 		n_gpus_to_show = show_gpu ? (gpus.size() - (gpu_always ? 0 : Gpu::shown)) : 0;
 	#endif
-		max_row -= n_gpus_to_show;
+		//? The DRAM traffic row sits below the GPU rows
+		const int dram_bw_rows = Mem::has_bandwidth;
+		max_row -= n_gpus_to_show + dram_bw_rows;
 
 		auto is_cpu_enabled = [&cpu](const std::int32_t num) -> bool {
 			return !cpu.active_cpus.has_value() || std::ranges::find(cpu.active_cpus.value(), num) != cpu.active_cpus.value().end();
@@ -967,7 +978,7 @@ namespace Cpu {
 
 		//? Load average
 		if (cy < b_height - 1 and cc <= b_columns) {
-			cy = b_height - 2 - n_gpus_to_show;
+			cy = b_height - 2 - n_gpus_to_show - dram_bw_rows;
 
 			string load_avg_pre = "Load avg:";
 			string load_avg;
@@ -1028,6 +1039,24 @@ namespace Cpu {
 			}
 		}
 	#endif
+
+		//? DRAM traffic
+		if (dram_bw_rows and b_height > 3) {
+			const int room = b_width - 2;
+			out += Mv::to(b_y + b_height - 2, b_x + 1) + Theme::c("main_fg") + Fx::b + string{AppleBandwidth::row_label} + Fx::ub;
+			if (cpu.dram_bw_gbs) {
+				const auto& gbs = *cpu.dram_bw_gbs;
+				const int percent = dram_bw_scale.percent(gbs[0] + gbs[1]);
+				const string text = AppleBandwidth::row_text(gbs, dram_bw_row, room);
+				if (dram_bw_row.meter) {
+					//? The total takes the meter's colour, like the GPU load
+					out += ' ' + dram_bw_meter(percent) + Theme::g("cpu").at(percent) + text.substr(0, 6)
+						+ Theme::c("main_fg") + text.substr(6);
+				}
+				else out += text;
+			}
+			else out += Theme::c("inactive_fg") + ljust(" N/A", max(0, room - (int)AppleBandwidth::row_label.size()));
+		}
 
 		redraw = false;
 		return out + Fx::reset;
@@ -2359,6 +2388,10 @@ namespace Draw {
 				Config::getS("show_gpu_info") == "On" ? Gpu::count
 				: Config::getS("show_gpu_info") == "Auto" ? Gpu::count - Gpu::shown
 				: 0;
+			// and the DRAM traffic row below them
+			gpus_extra_height += Mem::has_bandwidth;
+		#else
+			const int dram_bw_rows = Mem::has_bandwidth;
 		#endif
             const bool show_temp = (Config::getB("check_temp") and got_sensors);
 			width = round((double)Term::width * width_p / 100);
@@ -2371,6 +2404,7 @@ namespace Draw {
 			if (height <= Term::height-gpus_extra_height) height += gpus_extra_height;
 		#else
 			height = max(8, (int)ceil((double)Term::height * (trim(boxes) == "cpu" ? 100 : height_p) / 100));
+			if (height <= Term::height - dram_bw_rows) height += dram_bw_rows;
 		#endif
 			x = 1;
 			y = cpu_bottom ? Term::height - height + 1 : 1;
@@ -2378,7 +2412,7 @@ namespace Draw {
 		#ifdef GPU_SUPPORT
 			b_columns = max(2, (int)ceil((double)(Shared::coreCount + 1) / (height - gpus_extra_height - 5)));
 		#else
-			b_columns = max(1, (int)ceil((double)(Shared::coreCount + 1) / (height - 5)));
+			b_columns = max(1, (int)ceil((double)(Shared::coreCount + 1) / (height - dram_bw_rows - 5)));
 		#endif
 			if (b_columns * (21 + 12 * show_temp) < width - (width / 3)) {
 				b_column_size = 2;
@@ -2401,7 +2435,7 @@ namespace Draw {
 			//gpus_extra_height = max(0, gpus_extra_height - 1);
 			b_height = min(height - 2, (int)ceil((double)Shared::coreCount / b_columns) + 4 + gpus_extra_height);
 		#else
-			b_height = min(height - 2, (int)ceil((double)Shared::coreCount / b_columns) + 4);
+			b_height = min(height - 2, (int)ceil((double)Shared::coreCount / b_columns) + 4 + dram_bw_rows);
 		#endif
 
 			b_x = x + width - b_width - 1;

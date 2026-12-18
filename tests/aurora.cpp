@@ -89,4 +89,30 @@ int main() {
 	assert(!sample("6 900000050 1 0 extra"));
 	assert(!sample("6 900000060 18446744073709551616 0"));
 	assert(!sample("6 900000070 1"));
+
+	// The CPU box row: label, meter and rates always fill the room exactly.
+	const std::array rates_gbs{540.04, 2.56};
+	for (int room = 15; room <= 120; ++room) {
+		const auto row = AppleBandwidth::row_layout(room);
+		const auto text = AppleBandwidth::row_text(rates_gbs, row, room);
+		const size_t used = AppleBandwidth::row_label.size() + (row.meter ? 1 + row.meter : 0) + text.size();
+		assert(used == static_cast<size_t>(room));
+		assert(row.meter == 0 || row.meter >= 3);
+	}
+	auto row = AppleBandwidth::row_layout(63);
+	assert(row.split && row.meter == 27);
+	assert(AppleBandwidth::row_text(rates_gbs, row, 63) == " 542.6 GB/s  R 540.0 W 2.6  ");
+	row = AppleBandwidth::row_layout(27);
+	assert(!row.split && row.meter == 8);
+	assert(AppleBandwidth::row_text(rates_gbs, row, 27) == " 542.6 GB/s");
+	assert(AppleBandwidth::row_text({1234.5, 0.}, row, 27) == "  1234 GB/s");
+	row = AppleBandwidth::row_layout(18);
+	assert(!row.meter && AppleBandwidth::row_text(rates_gbs, row, 18) == " 542.6 GB/s");
+	row = AppleBandwidth::row_layout(15);
+	assert(!row.meter && AppleBandwidth::row_text(rates_gbs, row, 15) == "    543G");
+
+	// The meter is full at the highest rate seen, and idle traffic stays low.
+	AppleBandwidth::Scale scale;
+	assert(scale.percent(1.) == 2 && scale.percent(25.) == 50);
+	assert(scale.percent(500.) == 100 && scale.percent(125.) == 25 && scale.percent(0.) == 0);
 }
