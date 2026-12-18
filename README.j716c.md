@@ -47,9 +47,16 @@ module, elevated privileges or btop setting is required.
 
 btop reads `/sys/class/drm/cardN/device/dram_traffic` and divides the change
 in byte counts by elapsed nanoseconds. **DRAM BW N/A** means the interface
-is missing, the counters are busy or btop is waiting for two valid samples.
-After a minute without readers the driver releases the counters. Keep
-the update interval below one minute for continuous measurements.
+is missing or the counters are busy. It also shows when btop starts, until
+the driver has taken its second sample.
+
+The driver takes a sample about every quarter second. With a faster update
+interval btop keeps the last rate until the next sample. It also keeps the
+rate across up to two failed reads. After a minute without readers the
+driver releases the counters. Sampling then restarts on the next read, as
+it does after suspend. btop waits 0.4 seconds for the following sample, so
+the rate does not drop out. With an update interval over a minute each
+rate covers that quarter second only.
 
 ## Older Apple GPU interfaces
 

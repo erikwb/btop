@@ -66,16 +66,25 @@ int main() {
 		std::istringstream input(values);
 		return bandwidth.update(AppleBandwidth::parse(input));
 	};
-	assert(!sample("5 10 100 0"));
+	assert(!sample("5 10 100 0") && !bandwidth.restarted());
+	assert(!sample("5 10 100 0") && !bandwidth.restarted()); // no rate to keep at startup
 	auto rates = sample("5 500000010 125000000100 6250000000");
 	assert(rates && (*rates)[0] == 250. && (*rates)[1] == 12.5);
+	rates = sample("5 500000010 125000000100 6250000000"); // refresh faster than the driver
+	assert(rates && (*rates)[0] == 250. && (*rates)[1] == 12.5 && !bandwidth.restarted());
 	rates = sample("5 800000010 125000000100 6250000000");
 	assert(rates && !(*rates)[0] && !(*rates)[1]);
-	assert(!sample("5 800000010 125000000100 6250000001")); // repeated timestamp
-	assert(!sample("5 900000010 0 0")); // counter reset
-	assert(!sample("6 900000020 40 0")); // idle timeout or resume
-	assert(!sample(""));
-	assert(!sample("6 900000030 80 0")); // re-prime after a gap
+	assert(!sample("5 900000010 0 0") && bandwidth.restarted()); // counter reset
+	assert(!sample("6 900000020 40 0") && bandwidth.restarted()); // idle timeout or resume
+	assert(!sample("6 900000020 40 0") && !bandwidth.restarted()); // next sample not ready
+	rates = sample("6 900000030 16777256 0");
+	assert(rates && (*rates)[0] == 1677721.6 && !(*rates)[1] && !bandwidth.restarted());
+	rates = sample(""); // unreadable around suspend
+	assert(rates && (*rates)[0] == 1677721.6 && !bandwidth.restarted());
+	assert(sample("") && !sample("") && !bandwidth.restarted()); // gone after two
+	rates = sample("6 900000040 16777256 10");
+	assert(rates && !(*rates)[0] && (*rates)[1] == 1.); // same epoch after a failed read
+	assert(!sample("7 900000050 0 0") && bandwidth.restarted());
 	assert(!sample("6 900000040 -1 0"));
 	assert(!sample("6 900000050 1 0 extra"));
 	assert(!sample("6 900000060 18446744073709551616 0"));

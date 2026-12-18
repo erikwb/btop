@@ -8,6 +8,7 @@
 #include <istream>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace AppleBandwidth {
 
@@ -46,19 +47,38 @@ inline std::optional<Counters> parse(std::istream& input) {
 
 class Monitor {
 	std::optional<Counters> previous;
+	std::optional<std::array<double, 2>> rate;
+	bool restart = false;
+	unsigned failed = 0;
 
 public:
+	// The last sample began a new sampling epoch, so it has no rate yet.
+	// The driver's next sample, about a quarter second later, yields one.
+	bool restarted() const { return restart; }
+
 	// One byte/ns is one decimal GB/s. The hardware sample timestamp
 	// accounts for irregular refreshes and time away from the memory panel.
+	// The driver samples on its own period. A faster refresh sees the same
+	// sample again and keeps the last rate. So do up to two failed reads,
+	// as around suspend.
 	std::optional<std::array<double, 2>> update(std::optional<Counters> now) {
-		const auto old = previous;
-		previous = now;
-		if (!old || !now || old->epoch != now->epoch || now->time_ns <= old->time_ns ||
-		    now->read_bytes < old->read_bytes || now->write_bytes < old->write_bytes)
-			return {};
+		restart = false;
+		if (!now) {
+			if (++failed > 2) rate = {};
+			return rate;
+		}
+		failed = 0;
+		const auto old = std::exchange(previous, now);
+		if (!old) return rate = {};
+		if (old->epoch == now->epoch && old->time_ns == now->time_ns) return rate;
+		if (old->epoch != now->epoch || now->time_ns < old->time_ns ||
+		    now->read_bytes < old->read_bytes || now->write_bytes < old->write_bytes) {
+			restart = true;
+			return rate = {};
+		}
 		const double elapsed = now->time_ns - old->time_ns;
-		return std::array{(now->read_bytes - old->read_bytes) / elapsed,
-		                  (now->write_bytes - old->write_bytes) / elapsed};
+		return rate = std::array{(now->read_bytes - old->read_bytes) / elapsed,
+		                         (now->write_bytes - old->write_bytes) / elapsed};
 	}
 };
 

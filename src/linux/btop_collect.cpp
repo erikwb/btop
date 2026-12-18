@@ -2607,9 +2607,18 @@ namespace Mem {
 		if (apple) {
 			static AppleBandwidth::Monitor bandwidth;
 			static const auto traffic = AppleBandwidth::find_traffic("/sys/class/drm");
-			ifstream input(traffic);
+			const auto sample = [] {
+				ifstream input(traffic);
+				return bandwidth.update(AppleBandwidth::parse(input));
+			};
 			mem.show_bandwidth = true;
-			mem.bandwidth_gbs = bandwidth.update(AppleBandwidth::parse(input));
+			mem.bandwidth_gbs = sample();
+			// Sampling restarts after suspend, a hidden memory box or a refresh
+			// interval over a minute. Wait for the next sample to avoid a gap.
+			if (bandwidth.restarted()) {
+				sleep_ms(400);
+				mem.bandwidth_gbs = sample();
+			}
 		}
 
 		mem.stats.at("swap_total") = 0;
